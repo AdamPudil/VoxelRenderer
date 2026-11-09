@@ -602,7 +602,11 @@ pub const World = struct {
     /// coord is in 16-voxel block units. The world owns a deep copy of model.
     /// Converting a mono chunk preserves all its other blocks.
     pub fn setBlock(self: *Self, coord: [3]i32, model: *const Block) !void {
-        var copy = try model.clone(self.allocator);
+        return self.setBlockOriented(coord, model, .positive_z);
+    }
+
+    pub fn setBlockOriented(self: *Self, coord: [3]i32, model: *const Block, orientation: @import("blockRotation.zig").Orientation) !void {
+        var copy = try model.cloneOriented(self.allocator, orientation);
         errdefer copy.deinit(self.allocator);
         const key = ChunkKey{ .x = @divFloor(coord[0], CHUNK_BLOCK_CNT), .y = @divFloor(coord[1], CHUNK_BLOCK_CNT), .z = @divFloor(coord[2], CHUNK_BLOCK_CNT) };
         try self.dirty_chunks.ensureUnusedCapacity(1);
@@ -888,6 +892,67 @@ test "center ray finds voxel faces, respects reach and supports negative coordin
     try std.testing.expect(world.raycast(.{ -8, 30, -8 }, .{ 0, -1, 0 }, 10) == null);
     try std.testing.expect(world.raycast(.{ -8, 30, -8 }, .{ 0, 0, 0 }, 64) == null);
     try std.testing.expect(world.raycast(.{ -8, 30, -8 }, .{ 0, 1, 0 }, 64) == null);
+}
+
+test "oriented placement is picked, packed and edited in world coordinates" {
+    const a = std.testing.allocator;
+    var world = try World.initCpu(a);
+    defer world.deinit() catch unreachable;
+    var model = try Block.initVoxel(a, 42);
+    defer model.deinit(a);
+    var emitter = Voxel.rgb(20, 255, 60);
+    emitter.luminescence = 255;
+    model.blockData.voxel.setPaletteEntry(1, emitter);
+    model.blockData.voxel.setPaletteEntry(2, Voxel.rgb(255, 0, 0));
+    model.blockData.voxel.setVoxel(1, 2, 3, 1);
+    model.blockData.voxel.setVoxel(4, 5, 6, 2);
+    model.light = .{ .position = .{ 1.5, 2.5, 3.5 } };
+    const coords = [_][3]i32{ .{ -17, 6, -1 }, .{ -16, 6, 0 }, .{ 15, 6, 15 }, .{ 16, 6, 16 } };
+    const first = [_][3]i32{ .{ 1, 2, 3 }, .{ 3, 2, 14 }, .{ 14, 2, 12 }, .{ 12, 2, 1 } };
+    const second = [_][3]i32{ .{ 4, 5, 6 }, .{ 6, 5, 11 }, .{ 11, 5, 9 }, .{ 9, 5, 4 } };
+    for (std.enums.values(@import("blockRotation.zig").Orientation), coords, first, second) |orientation, coord, p, q| {
+        try world.setBlockOriented(coord, &model, orientation);
+        var target: [3]i32 = undefined;
+        var other: [3]i32 = undefined;
+        var eye: [3]f32 = undefined;
+        for (0..3) |axis| {
+            target[axis] = coord[axis] * BLOCK_VOXEL_CNT + p[axis];
+            other[axis] = coord[axis] * BLOCK_VOXEL_CNT + q[axis];
+            eye[axis] = @as(f32, @floatFromInt(target[axis])) + 0.5;
+        }
+        eye[1] += 8;
+        const hit = world.raycast(eye, .{ 0, -1, 0 }, 10).?;
+        try std.testing.expectEqual(target, hit.voxel);
+        try std.testing.expectEqual(coord, hit.blockCoord());
+        try std.testing.expectEqual(emitter, world.voxelAt(target).?);
+        const key = World.ChunkKey{ .x = @divFloor(coord[0], CHUNK_BLOCK_CNT), .y = @divFloor(coord[1], CHUNK_BLOCK_CNT), .z = @divFloor(coord[2], CHUNK_BLOCK_CNT) };
+        const chunk = world.chunks.getPtr(key).?;
+        const stored = &chunk.chunkData.block.blocks[@intCast(@mod(coord[2], CHUNK_BLOCK_CNT))][@intCast(@mod(coord[1], CHUNK_BLOCK_CNT))][@intCast(@mod(coord[0], CHUNK_BLOCK_CNT))];
+        const vb = stored.blockData.voxel;
+        const header_index = world.voxel_block_headers_cpu.items.len;
+        try world.packBlockToGpu(stored);
+        const header = world.voxel_block_headers_cpu.items[header_index];
+        try std.testing.expectEqualSlices(u32, &vb.occupance, world.bitmap_pool_cpu.items[header.bitmap_base..][0..vb.occupance.len]);
+        for (0..BLOCK_VOXEL_CNT) |z| for (0..BLOCK_VOXEL_CNT) |y| for (0..BLOCK_VOXEL_CNT) |x| {
+            try std.testing.expectEqual(@as(u32, vb.voxels[z][y][x]), world.index_pool_cpu.items[header.index_base + x + y * BLOCK_VOXEL_CNT + z * BLOCK_VOXEL_CNT * BLOCK_VOXEL_CNT]);
+        };
+        for (vb.pallete, 0..) |material, i| {
+            try std.testing.expectEqual(World.packVoxelLo(material), world.palette_pool_cpu.items[header.palette_base + i * 2]);
+            try std.testing.expectEqual(World.packVoxelHi(material), world.palette_pool_cpu.items[header.palette_base + i * 2 + 1]);
+        }
+        world.block_lights.clearRetainingCapacity();
+        world.slot_keys[0] = key;
+        try world.packChunkToGpu(0, chunk);
+        try std.testing.expectEqual(@as(usize, 1), world.block_lights.items.len);
+        for (0..3) |axis| try std.testing.expectEqual(@as(f32, @floatFromInt(target[axis])) + 0.5, world.block_lights.items[0].position[axis]);
+        try std.testing.expect(try world.removeVoxel(target));
+        try std.testing.expect(world.voxelAt(target) == null);
+        try std.testing.expect(world.voxelAt(other) != null);
+        try std.testing.expect(stored.light == null);
+        try std.testing.expectEqual(@as(u32, 2), model.blockData.voxel.solid_count);
+        try std.testing.expect(try world.removeVoxel(other));
+        try std.testing.expect(world.blockIsEmpty(coord));
+    }
 }
 
 test "queued procedural generation cannot overwrite a player edit" {

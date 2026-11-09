@@ -261,7 +261,9 @@ pub fn main() !void {
                         if (@as(i32, @intFromFloat(@floor(cam_pos[axis] / wc.BLOCK_VOXEL_CNT))) != dest[axis]) contains_camera = false;
                     }
                     if (!contains_camera and world.blockIsEmpty(dest)) {
-                        try world.setBlock(dest, &registry.blocks.items[menu.selected.?].model);
+                        const definition = &registry.blocks.items[menu.selected.?];
+                        const orientation = @import("world/blockRotation.zig").forPlacement(definition.rotation, forward, yaw);
+                        try world.setBlockOriented(dest, &definition.model, orientation);
                     }
                 }
                 try world.render(cam_pos);

@@ -1,4 +1,6 @@
 test {
+    _ = @import("world/block.zig");
+    _ = @import("world/blockRotation.zig");
     _ = @import("graphics/lightingCache.zig");
     _ = @import("lighting.zig");
     _ = @import("graphics/pointLights.zig");
