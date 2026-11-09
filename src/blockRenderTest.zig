@@ -46,9 +46,13 @@ pub fn main() !void {
     gl.bindVertexArray(vao);
     defer c.__glewDeleteVertexArrays.?(1, &vao);
 
-    try @import("giRenderChecks.zig").run(a);
     const args = try std.process.argsAlloc(a);
     defer std.process.argsFree(a, args);
+    try @import("hierarchyRenderChecks.zig").runLightingRings(a);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--lighting-rings-only")) return;
+    try @import("hierarchyRenderChecks.zig").run(a);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--hierarchy-only")) return;
+    try @import("giRenderChecks.zig").run(a);
     if (args.len > 1 and std.mem.eql(u8, args[1], "--gi-only")) return;
     try checkFlatLighting(a);
     try checkSkyWeights(a);

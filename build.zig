@@ -3,6 +3,9 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const options = b.addOptions();
+    options.addOption(bool, "terrain_overlay_skips", b.option(bool, "terrain-overlay-skips", "Skip empty voxel groups in terrain edits") orelse true);
+    options.addOption(bool, "vector_world_headers", b.option(bool, "vector-world-headers", "Experiment: fetch world headers as RGBA32UI records") orelse false);
 
     const exe = b.addExecutable(.{
         .name = "voxel",
@@ -80,12 +83,29 @@ pub fn build(b: *std.Build) void {
     render_run.setEnvironmentVariable("MESA_GLSL_VERSION_OVERRIDE", "460");
     b.step("test-render", "Render block icons and menu offscreen with Mesa/EGL").dependOn(&render_run.step);
 
+    const hierarchy_run = b.addRunArtifact(render_test);
+    hierarchy_run.addArg("--hierarchy-only");
+    hierarchy_run.setEnvironmentVariable("LIBGL_ALWAYS_SOFTWARE", "1");
+    hierarchy_run.setEnvironmentVariable("MESA_GL_VERSION_OVERRIDE", "4.6");
+    hierarchy_run.setEnvironmentVariable("MESA_GLSL_VERSION_OVERRIDE", "460");
+    b.step("test-hierarchy", "Check hierarchy levels, rings, exact shadows and lighting cache offscreen").dependOn(&hierarchy_run.step);
+
+    const lighting_rings_run = b.addRunArtifact(render_test);
+    lighting_rings_run.addArg("--lighting-rings-only");
+    lighting_rings_run.setEnvironmentVariable("LIBGL_ALWAYS_SOFTWARE", "1");
+    lighting_rings_run.setEnvironmentVariable("MESA_GL_VERSION_OVERRIDE", "4.6");
+    lighting_rings_run.setEnvironmentVariable("MESA_GLSL_VERSION_OVERRIDE", "460");
+    b.step("test-lighting-rings", "Check near direct lighting and distant face shading offscreen").dependOn(&lighting_rings_run.step);
+
     const gi_run = b.addRunArtifact(render_test);
     gi_run.addArg("--gi-only");
     gi_run.setEnvironmentVariable("LIBGL_ALWAYS_SOFTWARE", "1");
     gi_run.setEnvironmentVariable("MESA_GL_VERSION_OVERRIDE", "4.6");
     gi_run.setEnvironmentVariable("MESA_GLSL_VERSION_OVERRIDE", "460");
     b.step("test-gi", "Check queued progressive global illumination offscreen").dependOn(&gi_run.step);
+
+    for ([_]*std.Build.Step.Compile{ exe, tests, input_tests, camera_tests, generation_tests, generation_full_tests, generation_preview, render_test }) |artifact|
+        artifact.root_module.addOptions("build_options", options);
 
     b.installArtifact(exe);
 
