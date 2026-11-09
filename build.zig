@@ -67,7 +67,7 @@ pub fn build(b: *std.Build) void {
     const run_lod_preview = b.addRunArtifact(generation_preview);
     run_lod_preview.addArg("--lod");
     if (b.args) |args| run_lod_preview.addArgs(args);
-    b.step("generation-lod-preview", "Export a chunk/block/voxel circular LOD preview (optional output directory)").dependOn(&run_lod_preview.step);
+    b.step("generation-lod-preview", "Export five runtime terrain bands along a moving camera path (optional output directory)").dependOn(&run_lod_preview.step);
 
     const render_test = b.addExecutable(.{ .name = "block-render-test", .root_source_file = b.path("src/blockRenderTest.zig"), .target = target, .optimize = optimize });
     render_test.linkLibC();
