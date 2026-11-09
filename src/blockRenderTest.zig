@@ -48,6 +48,10 @@ pub fn main() !void {
 
     const args = try std.process.argsAlloc(a);
     defer std.process.argsFree(a, args);
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--profile-only")) {
+        try @import("profilingRenderChecks.zig").run();
+        return;
+    }
     try @import("hierarchyRenderChecks.zig").runLightingRings(a);
     if (args.len > 1 and std.mem.eql(u8, args[1], "--lighting-rings-only")) return;
     try @import("hierarchyRenderChecks.zig").run(a);
