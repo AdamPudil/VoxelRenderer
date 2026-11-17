@@ -223,10 +223,37 @@ baseline/candidate experiments. Keep camera routes, edited/optical scene coverag
 cache redesign and traversal experiments gated on the measurements described in
 [the optimization plan](plans/todo/profile_guided_optimization.md).
 
+Run the existing vector-header experiment first on the RTX 3060, then the
+independent primary-header reuse experiment. The runner builds both binaries
+before measurement, uses three AB/BA/AB pairs for each face/direct and
+incremental/snapshot case, and writes logs, a progress manifest, raw captures,
+and per-case comparison JSON. Output directories must be new. It stops on an
+incomplete run, missing CPU/GPU samples, source/configuration drift or a non-RTX
+GPU. It does not automatically enable a candidate or declare acceptance.
+
+```sh
+# Inspect the 24 captures without building, running, or creating output files.
+python3 utils/run_profile_experiment.py vector-world-headers \
+  --output logs/vector-near --dry-run
+python3 utils/run_profile_experiment.py vector-world-headers --output logs/vector-near
+python3 utils/run_profile_experiment.py primary-chunk-cache --output logs/chunk-cache-near
+# Repeat with a grazing view; supply a verified camera for authored/optical scenes.
+python3 utils/run_profile_experiment.py primary-chunk-cache \
+  --output logs/chunk-cache-grazing --camera-angles=3.14,-0.01
+```
+
+Use `--lighting direct` or `--uploads incremental` for a focused subset, and
+`--world test-scene --camera=x,y,z --camera-angles=yaw,pitch` for a fixed authored
+view. These remain stationary captures; moving routes and scripted edits are
+not covered by this runner. An optional `--global-cache-dir /tmp/voxel-zig-global`
+keeps Zig's cache within a writable location. Run correctness checks separately
+from hardware measurements so CPU/test activity does not contaminate captures.
+
 ```sh
 zig build test-profile -Doptimize=ReleaseSafe
 zig build test-profile-gpu -Doptimize=ReleaseSafe
 python3 -m unittest discover -s utils -p test_compare_profiles.py
+python3 -m unittest discover -s utils -p test_run_profile_experiment.py
 ```
 
 ## Block models, icons and building

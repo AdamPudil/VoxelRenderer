@@ -1,9 +1,11 @@
 # Profile-guided renderer optimization plan
 
-Status: first implementation batch implemented: stationary capture/metadata,
-comparison utility, and opt-in direct diagnostics. Optimization phases 3–5 remain
-measurement-gated; no production optimization or speedup is claimed.
-Date: 2026-11-09.
+Status: stationary capture/metadata, comparison utility, direct diagnostics and
+invalidation correlation implemented. Primary chunk-header reuse is an opt-in
+phase 4 experiment; the scalar reference remains the default. RTX acceptance and
+representative motion/edit/optical captures remain pending.
+Phases 3–5 remain measurement-gated; no production speedup is claimed.
+Updated: 2026-11-14.
 
 This plan sets the next implementation order from the captured RTX 3060 runs.
 It complements [the earlier shader investigation](rtx3060_shader_performance.md).
@@ -74,8 +76,11 @@ Files: `src/graphics/shaders/include/lighting_cache.glsl`, `lighting.glsl`,
   distinguish primary/optical traversal from shadow traversal. Track hierarchy
   node visits and step-budget exhaustion. These are algorithmic counters, not
   hardware cache-miss or instruction counters.
-- [ ] Correlate counters with cache invalidation events and revision changes.
-  Measure cold cache, stationary warm cache, camera motion, and terrain edits.
+- [x] Correlate counters with cache invalidation events and revision changes.
+  Report phase/cache-state/motion groups and rates without interpreting pending
+  slots as exact duplicate faces. Analyze the existing cold/startup and warm
+  stationary captures.
+- [ ] Measure representative camera motion and terrain edits on the RTX 3060.
 - [x] Keep counters compiled out normally. Use sampled instrumentation or
   sharded counters to limit contention, handle overflow, and asynchronously read
   completed diagnostic buffers. Compare performance with diagnostics disabled;
@@ -127,9 +132,11 @@ reuse and packed shadow lookups are already implemented; do not duplicate them.
 - [ ] Benchmark the existing `-Dvector-world-headers=true` switch first. Test
   terrain and authored blocks with both upload paths; it does not vectorize
   terrain nodes. Do not enable it by default solely on theoretical fetch count.
-- [ ] Reuse the primary ray's chunk header until it crosses a chunk boundary,
+- [x] Implement opt-in reuse of the primary ray's chunk header until it crosses a chunk boundary,
   following the existing shadow-ray approach. Cover out-of-region transitions,
   procedural terrain, overlays, negative coordinates, and optical ray restarts.
+- [ ] Accept or reject primary chunk-header reuse from matched RTX captures in
+  both face/direct modes; keep it disabled until it meets the exit criterion.
 - [ ] Experiment with one vector fetch per terrain-node record. Audit the shared
   index pool, record alignment, offsets, allocation limits and all upload modes;
   retain a separate scalar baseline and measure additional view/binding costs.
@@ -255,3 +262,77 @@ The build/runtime source identity for these runs is
 The phase 1 stationary repeatability gate is quantified; representative moving,
 edited and optical scenes and independently measured phase 4 experiments remain.
 Do not mark phases 3–5 complete or enable optimizations from these diagnostics.
+
+## Continuation audit and implementation (2026-11-14)
+
+The previous batch is committed in `77f91f4`; its source, capture sidecars and
+three baseline/diagnostic pairs are present. The checked phase 1 items and direct
+diagnostic counters are implemented. The prior stopping point was the phase 4
+measurement gate, not a partially implemented cache redesign. Phase 3 remains
+conditional on other scenes demonstrating repeated evaluations; phase 5 remains
+conditional on measured optics overhead.
+
+`utils/compare_profiles.py` now correlates diagnostic snapshots against frame
+sidecars, including predecessors outside the selected phase/range. It reports
+cache-reset/revision events, phase/cache-state/camera-motion groups, weighted hit
+rates, evaluations per lookup, traversal steps per ray, cache age, missing and
+incomplete samples, and upload/allocation summaries. `reused` describes the
+invalidation stamp, not proof that all faces are warm. It rejects duplicated or
+negative counters and inconsistent per-frame context instead of silently mixing
+captures. Ratios pair counters from the same frames; missing denominators yield
+null rather than zero.
+
+Reanalysis of `diagnostic-1.csv` identifies geometry/cache invalidations at frames
+6 and 12, with zero sampled hits on those draws. The 300 measured stationary
+frames retain 99.9173% sampled hits and a median of 14 evaluations/frame. This is
+additional attribution of the existing capture, not new performance evidence.
+The first cache reset occurs before terrain is published and has zero lookups.
+The other two diagnostic repetitions are available for the same analysis.
+
+`-Dprimary-chunk-cache=true` adds segment-local header reuse in `traceBoundary()`
+and reuses that header for material blending at geometry-ring transitions. Each
+reflection/refraction segment resets its state. Out-of-region glass resolves
+against an empty header, without indexing beyond the published world. The switch
+defaults to false and appears in capture metadata. Layouts, allocations, upload
+paths, lighting samples, invalidation and numerical traversal rules are unchanged.
+The experiment may increase shader register pressure; only RTX measurements can
+establish whether it helps overall.
+
+`src/chunkCacheRenderChecks.zig` independently compiles reference/candidate paths,
+compares full hit/normal/distance words and whole RGBA images with zero tolerance,
+and exercises both GLSL profiles, face/direct lighting and both upload modes.
+Fixtures include thin emitters, signed chunk crossings, grazing rays, glass,
+reflection restarts, loaded-region exits, procedural columns and authored overlays.
+These checks are included in `test-hierarchy` and consequently `test-render`.
+
+`utils/run_profile_experiment.py` builds separate reference/candidate executables
+before measuring, schedules AB/BA/AB pairs for face/direct and incremental/snapshot
+cases, and records commands, progress, logs, captures and comparison JSON. It
+requires a new output directory and refuses to compare incomplete runs, missing
+samples, source/configuration drift or non-RTX hardware. Use the README commands
+to run vector headers first, then header reuse. Stationary near/grazing/authored
+views can be configured; scripted moving routes and edits remain future coverage.
+
+**Measurement environment:** sandboxed commands cannot access GPU devices, but
+a host-level check confirms the RTX 3060 and NVIDIA 580.178.04 driver are available.
+Hardware captures require host GPU access and a quiet GPU; concurrent Minecraft
+activity was observed during setup. Do not substitute software or contended
+timings for the phase 4 benchmark, implement later measurement-gated experiments
+as accepted optimizations, or mark the overall plan complete. Run the
+vector-header matrix, then the independent header-reuse matrix,
+evaluate total GPU median/tails and variation, and expand scene coverage before
+choosing the next experiment. No default optimization is enabled in this batch.
+
+Validation: default and candidate ReleaseSafe application builds and `zig build test` pass;
+`test-profile` and the baseline `test-profile-gpu` pass. The scalar-header
+`test-hierarchy` suite passes, including both upload paths and independent
+reference/candidate image/hit checks. The Python profiling/runner suite has 13
+passing tests; all three existing diagnostic captures pass sidecar consistency
+checks with no missing or incomplete diagnostic frames. The complete
+`test-render test-profile-gpu -Dprimary-chunk-cache=true -Dvector-world-headers=true`
+ReleaseSafe run also passes: hierarchy, lighting rings, GI, optical surfaces,
+icons/menu, and asynchronous diagnostic image parity on both GLSL profiles.
+Zig validation uses
+`--global-cache-dir /tmp/voxel-zig-global` because the sandbox cannot write the
+normal global cache. The installed executable was rebuilt with the default
+scalar-header/no-reuse options after candidate validation.
