@@ -9,6 +9,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "zig_version", @import("builtin").zig_version_string);
     options.addOption(bool, "terrain_overlay_skips", b.option(bool, "terrain-overlay-skips", "Skip empty voxel groups in terrain edits") orelse true);
     options.addOption(bool, "vector_world_headers", b.option(bool, "vector-world-headers", "Experiment: fetch world headers as RGBA32UI records") orelse false);
+    options.addOption(bool, "primary_chunk_cache", b.option(bool, "primary-chunk-cache", "Experiment: reuse chunk headers within primary and optical ray segments") orelse false);
 
     const exe = b.addExecutable(.{
         .name = "voxel",

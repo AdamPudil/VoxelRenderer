@@ -278,6 +278,7 @@ pub fn main() !void {
         .shader = @tagName(selected.profile),
         .shader_path = shader_path,
         .vector_world_headers = @import("build_options").vector_world_headers,
+        .primary_chunk_cache = @import("build_options").primary_chunk_cache,
         .terrain_overlay_skips = @import("build_options").terrain_overlay_skips,
         .lighting = @tagName(lighting_mode),
         .lighting_features = lighting_features,

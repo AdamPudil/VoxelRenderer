@@ -104,11 +104,9 @@ VoxelData sampleMaterial(ivec3 cell, out int regionSize) {
     ChunkHeader ch = chunkHeaderAtWorld(cell, valid, slot);
     return decodeVoxel(sampleMaterialPacked(cell, ch, regionSize));
 }
-VoxelData sampleRenderMaterial(ivec3 cell, out int regionSize) {
-    bool valid; int slot;
-    ChunkHeader ch = chunkHeaderAtWorld(cell, valid, slot);
+VoxelData sampleRenderMaterialWithHeader(ivec3 cell, ChunkHeader ch, out int regionSize) {
     // Occupancy transitions are atomic; material blending cannot morph columns.
-    if (valid && ch.state == 3u) return sampleTerrain(cell, ch, regionSize);
+    if (ch.state == 3u) return sampleTerrain(cell, ch, regionSize);
     if (uHierarchyReference) return decodeVoxel(sampleReferencePacked(cell, ch, regionSize));
     VoxelData material = decodeVoxel(sampleHierarchyPacked(cell, ch, regionSize, true, HIERARCHY_CHUNK_SIZE));
     float weight = hierarchyWeight(cell, regionSize, false);
@@ -122,7 +120,11 @@ VoxelData sampleRenderMaterial(ivec3 cell, out int regionSize) {
         // Overlapping transition bands compose without resetting to level one.
         for (int level = 0; level < 4; ++level) {
             int childSize;
+#if PRIMARY_CHUNK_CACHE
+            VoxelData child = decodeVoxel(sampleHierarchyPacked(cell, ch, childSize, true, max(1, size / HIERARCHY_FACTOR)));
+#else
             VoxelData child = sampleHierarchy(cell, childSize, true, max(1, size / HIERARCHY_FACTOR));
+#endif
             float childWeight = hierarchyWeight(cell, childSize, false);
             if (childSize == 1 || childSize >= size || childWeight <= 0.0) childWeight = 1.0;
             color += remaining * childWeight * child.color;
@@ -137,6 +139,11 @@ VoxelData sampleRenderMaterial(ivec3 cell, out int regionSize) {
         material.metallic = metallic;
     }
     return material;
+}
+VoxelData sampleRenderMaterial(ivec3 cell, out int regionSize) {
+    bool valid; int slot;
+    ChunkHeader ch = chunkHeaderAtWorld(cell, valid, slot);
+    return sampleRenderMaterialWithHeader(cell, ch, regionSize);
 }
 
 #include "lighting.glsl"
@@ -168,6 +175,13 @@ bool traceBoundary(vec3 pos, vec3 dir, VoxelData medium, out ivec3 cell,
             tMax[axis] = (next[axis] - pos[axis]) / dir[axis];
         }
     }
+#if PRIMARY_CHUNK_CACHE
+    // Local to this segment: reflection/refraction restarts cannot reuse stale
+    // state. A separate validity flag avoids any sentinel coordinate collision.
+    bool headerLoaded = false;
+    ivec3 cachedChunk = ivec3(0);
+    ChunkHeader cachedHeader = ChunkHeader(0u, 0u, 0u, 0u);
+#endif
     for (int i = 0; i < renderDistance; i++) {
         DIAG_STEPS();
         // No GPU geometry exists beyond this convex volume. In outdoor views,
@@ -175,7 +189,20 @@ bool traceBoundary(vec3 pos, vec3 dir, VoxelData medium, out ivec3 cell,
         // Glass still needs its final glass-to-air interface at the region edge.
         if (!chunkInRegion(worldToChunkCoord(cell)) && isAir(medium)) return false;
         int regionSize;
+#if PRIMARY_CHUNK_CACHE
+        ivec3 chunk = worldToChunkCoord(cell);
+        if (!headerLoaded || any(notEqual(chunk, cachedChunk))) {
+            // Out-of-region glass needs its final interface with air, without
+            // fetching an invalid slot. Empty headers are cached as well.
+            cachedHeader = chunkInRegion(chunk) ? fetchChunkHeader(chunkSlot(chunk)) : ChunkHeader(0u, 0u, 0u, 0u);
+            cachedChunk = chunk;
+            headerLoaded = true;
+        }
+        material = renderLod ? sampleRenderMaterialWithHeader(cell, cachedHeader, regionSize) :
+            decodeVoxel(sampleMaterialPacked(cell, cachedHeader, regionSize));
+#else
         material = renderLod ? sampleRenderMaterial(cell, regionSize) : sampleMaterial(cell, regionSize);
+#endif
         if (!sameMedium(material, medium)) {
             if (dot(normal, normal) > 0.0) {
                 vec3 face = vec3(cell) + max(normal, vec3(0.0));

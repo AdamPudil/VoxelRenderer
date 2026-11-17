@@ -82,6 +82,13 @@ asynchronous per-pass median, p95, p99 and maximum GPU milliseconds in 120-sampl
 Compare the same stationary view after streaming settles. Hardware gains have
 not been measured; see the [RTX 3060 investigation](plans/todo/rtx3060_shader_performance.md).
 
+`-Dprimary-chunk-cache=true` independently enables reuse of a chunk header within
+each primary/optical traversal segment, including geometry material transitions.
+The default is `false`, retaining the reference fetch path. Each segment starts
+with an empty local cache; crossing a chunk boundary refreshes it, and leaving
+the published region uses an empty header. This changes no buffer layout, ray
+budget, lighting sample, or upload format. RTX performance acceptance is pending.
+
 ## CPU and GPU profiling
 
 Use an optimized build from the repository root:

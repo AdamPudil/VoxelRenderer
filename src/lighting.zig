@@ -47,6 +47,7 @@ pub const face_cache = true;
 pub const face_cache_entries = 1 << 18;
 pub const Features = struct {
     terrain_overlay_skips: bool = @import("build_options").terrain_overlay_skips,
+    primary_chunk_cache: bool = @import("build_options").primary_chunk_cache,
     direct_geometry_ring_count: u32 = 0, // reference/tools retain unlimited direct lighting
     mode: Mode = .legacy, // explicit reference/test variants retain their old behavior
     normal_probes: bool = true,
@@ -120,6 +121,7 @@ pub fn specialize(a: std.mem.Allocator, source: []const u8, features: Features, 
     try out.appendSlice(preamble);
     const writer = out.writer();
     try writer.print("#define TERRAIN_OVERLAY_SKIPS {d}\n", .{@intFromBool(features.terrain_overlay_skips)});
+    try writer.print("#define PRIMARY_CHUNK_CACHE {d}\n", .{@intFromBool(features.primary_chunk_cache)});
     try writer.print("#define DIRECT_GEOMETRY_RING_COUNT {d}\n", .{features.direct_geometry_ring_count});
     const hierarchy = @import("rendering.zig");
     try writer.print("#define HIERARCHY_MAX_RINGS {d}\n#define HIERARCHY_FACTOR {d}\n" ++

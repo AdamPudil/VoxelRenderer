@@ -145,6 +145,9 @@ pub fn runLightingRings(a: std.mem.Allocator) !void {
 pub fn run(a: std.mem.Allocator) !void {
     const program = try @import("graphics/gl_utils.zig").createLightingProgram("src/graphics/shaders/tests/hierarchy_probe", .{ .face_shading = false, .point_lights = true, .sky_lighting = true }, 0);
     defer gl.deleteProgram(program);
+    var chunk_cache_checks = try @import("chunkCacheRenderChecks.zig").Suite.init();
+    defer chunk_cache_checks.deinit();
+    try chunk_cache_checks.authored(a, program);
     gl.useProgram(program);
     var policy = Policy.init(program);
     var world = try World.init(a);
@@ -387,14 +390,14 @@ pub fn run(a: std.mem.Allocator) !void {
     try bind(&world, program);
     try expectSize(program, .{ 528, 0, 512 }, 0, 16, true);
     if (world.gpu_revision != old_revision + 2) return error.EditDuringUploadLost;
-    try runTerrain(a, program, true);
-    try runTerrain(a, program, false);
+    try runTerrain(a, program, true, &chunk_cache_checks);
+    try runTerrain(a, program, false, &chunk_cache_checks);
     try benchmarkTerrain(a, program);
     try runMovingTerrain(a);
     std.debug.print("Hierarchy: all five levels, negative bounds, thin detail, exact shadows, edits, glass/emission, independent rings and cache levels passed\n", .{});
 }
 
-fn runTerrain(a: std.mem.Allocator, program: c_uint, incremental: bool) !void {
+fn runTerrain(a: std.mem.Allocator, program: c_uint, incremental: bool, chunk_cache_checks: *const @import("chunkCacheRenderChecks.zig").Suite) !void {
     const rendering = @import("rendering.zig");
     const generator = @import("world/generation/terrainGenerator.zig");
     const terrain = @import("world/terrainHierarchy.zig");
@@ -589,6 +592,9 @@ fn runTerrain(a: std.mem.Allocator, program: c_uint, incremental: bool) !void {
     try bind(&world, program);
     try expectSize(program, .{ -511, 34, 3 }, 0, 1, true);
     try expectSize(program, .{ -496, 34, 3 }, 0, 16, true);
+    const parity_eyes = [_][3]f32{ .{ -511, 34, 3 }, .{ -502.5, 34.5, 3.5 }, .{ -512, 3, 10 }, .{ 0, 10, 10 }, .{ 256, 40, 256 }, .{ 511.5, 100.5, 10.5 } };
+    const parity_directions = [_][3]f32{ .{ 1, 0, 0 }, .{ -1, 0, 0 }, .{ 1, -0.001, 0 }, .{ -1, -1, -1 }, .{ 0, -1, -1 }, .{ 1, -1, 1 } };
+    try chunk_cache_checks.check(&world, &parity_eyes, &parity_directions, program);
     try benchmarkOverlaySkips(a, &world, program);
     if (world.gpu_residency) |*resident| {
         const record = resident.records.get(.{ .kind = .block, .coord = .{ -32, 2, 0 }, .version = world.edited_blocks.get(.{ -32, 2, 0 }).? }).?;
