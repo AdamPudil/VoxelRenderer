@@ -17,6 +17,93 @@ def summary(values):
             "p99": values[math.ceil(len(values) * .99) - 1]}
 
 
+def counter_summary(frames):
+    names = {name for frame in frames for name in frame}
+    stats = {name: {**summary(f[name] for f in frames if name in f),
+                    "sum": sum(f.get(name, 0) for f in frames)} for name in sorted(names)}
+    ratios = {}
+    for label, numerator, denominator, scale in [
+            ("cache_hit_pct", "cache_hits", "cache_lookups", 100),
+            ("evaluations_per_lookup", "lighting_evaluations", "cache_lookups", 1),
+            *[(f"{kind}_steps_per_ray", f"{kind}_steps", f"{kind}_rays", 1)
+              for kind in ("primary", "optical", "point", "sky")]]:
+        # Only pair counters from the same frames; dropped/truncated samples
+        # must not turn a ratio into an apparent cache or traversal improvement.
+        common = [f for f in frames if numerator in f and denominator in f]
+        total = sum(f[denominator] for f in common)
+        ratios[label] = scale * sum(f[numerator] for f in common) / total if total else None
+    return {"counters": stats, "ratios": ratios}
+
+
+def correlate_diagnostics(path, contexts, selected, series, configured_stride=None):
+    snapshots, counters = {}, {}
+    fields = ("geometry_revision", "light_revision", "cache_frame", "cache_valid_from", "stride")
+    with path.open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            frame = int(row["frame"])
+            if not selected(frame):
+                continue
+            snapshot = {key: int(row[key]) for key in fields}
+            if frame in snapshots and snapshots[frame] != snapshot:
+                raise ValueError(f"{path}: inconsistent diagnostic context at frame {frame}")
+            if configured_stride is not None and snapshot["stride"] != configured_stride:
+                raise ValueError(f"{path}: diagnostic stride differs from metadata at frame {frame}")
+            for key in fields[:-1]:
+                if key in contexts.get(frame, {}) and int(contexts[frame][key]) != snapshot[key]:
+                    raise ValueError(f"{path}: diagnostic {key} differs from frame sidecar at frame {frame}")
+            values = counters.setdefault(frame, {})
+            name, count = row["counter"], int(row["count"])
+            if count < 0 or name in values:
+                raise ValueError(f"{path}: negative or duplicate {name} at frame {frame}")
+            values[name] = count
+            snapshots[frame] = snapshot
+
+    groups, events = {}, []
+    poses = ("x", "y", "z", "yaw", "pitch")
+    for frame in sorted(counters):
+        snapshot = snapshots[frame]
+        context = contexts.get(frame, {})
+        # Consult the preceding captured frame even when phase/range selection
+        # excludes it. Missing predecessors are unknown, never stationary.
+        previous = contexts.get(frame - 1, {})
+        motion = "unknown"
+        if all(k in context and k in previous for k in poses):
+            motion = "moving" if any(context[k] != previous[k] for k in poses) else "stationary"
+        stamp, valid_from = snapshot["cache_frame"], snapshot["cache_valid_from"]
+        state = "disabled" if stamp == 0 else "invalidated" if stamp == valid_from else "reused"
+        age = stamp - valid_from if stamp >= valid_from and stamp > 0 else None
+        reasons = []
+        if state == "invalidated":
+            reasons.append("cache_reset")
+        for key in ("geometry_revision", "light_revision", "cache_valid_from"):
+            if key in previous and int(previous[key]) != snapshot[key]:
+                reasons.append(key + "_changed")
+        key = "/".join((context.get("phase", "unknown"), state, motion))
+        group = groups.setdefault(key, {"frames": [], "ages": [], "counts": []})
+        group["frames"].append(frame)
+        group["counts"].append(counters[frame])
+        if age is not None:
+            group["ages"].append(age)
+        if reasons:
+            events.append({"frame": frame, "reasons": reasons, **snapshot,
+                           "phase": context.get("phase"), "motion": motion,
+                           "gpu_total_ms": series.get("gpu.total", {}).get(frame),
+                           **counter_summary([counters[frame]])})
+    reports = {}
+    for key, group in sorted(groups.items()):
+        reports[key] = {"samples": len(group["frames"]), "first_frame": min(group["frames"]),
+                        "last_frame": max(group["frames"]), "cache_age_frames": summary(group["ages"]),
+                        "gpu_total_ms": summary(series["gpu.total"][f] for f in group["frames"]
+                                                if f in series.get("gpu.total", {})),
+                        **counter_summary(group["counts"])}
+    names = {name for values in counters.values() for name in values}
+    incomplete = {frame: sorted(names - values.keys()) for frame, values in counters.items()
+                  if values.keys() != names}
+    totals = counter_summary(list(counters.values()))
+    return totals["counters"], set(counters), {"ratios": totals["ratios"], "groups": reports,
+                                             "events": events, "incomplete_frames": incomplete}
+
+
 def read_capture(path, start=None, end=None, phase="measured"):
     path = Path(path)
     context_path = Path(str(path) + ".frames.csv")
@@ -76,6 +163,12 @@ def read_capture(path, start=None, end=None, phase="measured"):
                                     if stage != "total" and denominator else None)
         stages[key] = stats
     selected_context = [row for f, row in contexts.items() if selected(f)]
+    context_stats = {}
+    for key in ("upload_bytes", "gpu_bytes"):
+        values = [int(row[key]) for row in selected_context if key in row]
+        context_stats[key] = {**summary(values), "max": max(values, default=None)}
+        if key == "upload_bytes":
+            context_stats[key]["sum"] = sum(values)
     geometry = sorted({row["geometry_revision"] for row in selected_context})
     lights = sorted({row["light_revision"] for row in selected_context})
     poses = sorted({tuple(row[k] for k in ("x", "y", "z", "yaw", "pitch", "width", "height"))
@@ -87,18 +180,21 @@ def read_capture(path, start=None, end=None, phase="measured"):
     if phase == "measured" and len(expected) < 300:
         warnings.append("Fewer than 300 measured frames; unsuitable for the plan's acceptance threshold.")
     diagnostics = {}
+    diagnostic_analysis = None
     diagnostic_path = Path(str(path) + ".diagnostics.csv")
     diagnostic_frames = set()
-    diagnostic_enabled = diagnostic_path.exists() and (metadata is None or
-        metadata.get("configuration", {}).get("benchmark", {}).get("diagnostic_stride", 0) > 0)
-    if diagnostic_enabled:
-        with diagnostic_path.open(newline="") as stream:
-            for row in csv.DictReader(stream):
-                frame = int(row["frame"])
-                if selected(frame):
-                    diagnostic_frames.add(frame)
-                    diagnostics.setdefault(row["counter"], []).append(int(row["count"]))
-        diagnostics = {key: {**summary(v), "sum": sum(v)} for key, v in diagnostics.items()}
+    configured_stride = (metadata or {}).get("configuration", {}).get("benchmark", {}).get("diagnostic_stride")
+    diagnostic_enabled = bool(configured_stride) or (metadata is None and diagnostic_path.exists())
+    if diagnostic_enabled and not diagnostic_path.exists():
+        warnings.append("Instrumented capture has no diagnostic sidecar.")
+    if diagnostic_enabled and diagnostic_path.exists():
+        stride = (metadata or {}).get("configuration", {}).get("benchmark", {}).get("diagnostic_stride")
+        diagnostics, diagnostic_frames, diagnostic_analysis = correlate_diagnostics(
+            diagnostic_path, contexts, selected, series, stride)
+        if diagnostic_analysis["incomplete_frames"]:
+            warnings.append("Incomplete diagnostic counter sets; inspect diagnostic_analysis.incomplete_frames.")
+        if expected - diagnostic_frames:
+            warnings.append(f"{len(expected - diagnostic_frames)} selected frames have no diagnostic sample.")
         warnings.append("Instrumented run: raw sampled algorithm counters; measure overhead against diagnostics disabled.")
     return {"path": str(path), "phase": phase, "selected_frames": len(expected),
             "first_frame": min(expected, default=None), "last_frame": max(expected, default=None),
@@ -107,7 +203,9 @@ def read_capture(path, start=None, end=None, phase="measured"):
             "missing_cpu_frames": sorted(expected - cpu_frames),
             "missing_diagnostic_frames": sorted(expected - diagnostic_frames) if diagnostic_enabled else None,
             "geometry_revisions": geometry, "light_revisions": lights, "poses": poses,
-            "stages": stages, "diagnostics": diagnostics, "metadata": metadata, "warnings": warnings}
+            "frame_context": context_stats,
+            "stages": stages, "diagnostics": diagnostics, "diagnostic_analysis": diagnostic_analysis,
+            "metadata": metadata, "warnings": warnings}
 
 
 def differences(baseline, candidate):
@@ -175,8 +273,15 @@ def main():
                 print(f"  Observed GPU median change vs first: {change:+.2f}% (not an acceptance verdict)")
         for warning in run["warnings"]:
             print("  NOTE:", warning)
+        for key, stat in run["frame_context"].items():
+            if stat["samples"]:
+                print(f"  {key}: n={stat['samples']} median={stat['median']} max={stat['max']}")
         for key, stat in run["diagnostics"].items():
             print(f"  diagnostic {key}: n={stat['samples']} median={stat['median']} sum={stat['sum']}")
+        if run["diagnostic_analysis"]:
+            for key, group in run["diagnostic_analysis"]["groups"].items():
+                print(f"  diagnostic group {key}: n={group['samples']}, ratios={group['ratios']}")
+            print(f"  Cache/revision events: {len(run['diagnostic_analysis']['events'])} (details in --json)")
     for group in repeatability:
         print(f"\nRepeated configuration: n={len(group['captures'])}, median={group['median_ms']:.3f} ms, range={group['range_pct']:.2f}%, stdev={group['stdev_ms']:.3f} ms")
 

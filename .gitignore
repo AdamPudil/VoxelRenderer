@@ -19,3 +19,6 @@ assets/blocks/icons/
 
 # Local source archive
 /src.zip
+
+# Python profiling utility caches
+__pycache__/

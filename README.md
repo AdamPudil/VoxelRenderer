@@ -181,6 +181,18 @@ across identical repeated configurations. It supports old timing CSVs, but warns
 that phase/comparability data is unavailable. It never treats an unmatched timing
 difference as an accepted optimization.
 
+The report also summarizes per-frame upload bytes and allocated GPU bytes.
+For diagnostics, `diagnostic_analysis` in `--json` groups counters by phase,
+cache state (`invalidated`, `reused`, or `disabled`), and observed camera motion.
+It reports hit rate, evaluations per lookup, steps per ray, cache age, GPU timing,
+and frame-specific cache/revision events. `reused` means the invalidation stamp
+predates this draw; it does not assert that every visible face is warm. Motion
+is unknown when the preceding frame context is missing. Range/phase filtering
+retains the preceding context for correlation. Duplicate counters, negative
+counts, and disagreement between diagnostic and frame metadata are rejected;
+missing frames and incomplete observed counter sets are reported. Evaluations
+per lookup and same-frame pending counts are not exact duplicate-face counts.
+
 Add `--direct-diagnostics=64` to compile sampled direct-lighting instrumentation
 (one spatially hashed pixel in 64); `1` counts every fragment, and powers of two
 through 65536 are supported. Normal shaders compile out all counters and resources.
